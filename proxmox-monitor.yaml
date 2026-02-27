@@ -1,0 +1,177 @@
+esphome:
+  name: proxmox-monitor
+  friendly_name: proxmox_monitor
+  on_boot:
+    priority: -10
+    then:
+      - light.turn_on:
+          id: status_leds
+          effect: "Proxmox Logic"
+          
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+# Enable logging
+logger:
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: "mNBImcHrIC++SnG8bbJaTrOle5WuluelCT17NuwF3wA="
+
+ota:
+  - platform: esphome
+    password: "65f06e07af14aa10a7320f8d3f594977"
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "Proxmox-Monitor Fallback Hotspot"
+    password: "M1CepVHLtiNs"
+
+captive_portal:
+    
+
+substitutions:
+  device_name: "proxmox-status-display"
+  mqtt_broker: "192.168.1.104"
+  mqtt_user: !secret mqtt_user
+  mqtt_pass: !secret mqtt_password
+  led_pin: "GPIO16"
+  num_leds: "12"
+  temp_min: "30.0"
+  temp_max: "80.0"
+  transition_time: "2.0"
+
+mqtt:
+  broker: ${mqtt_broker}
+  username: ${mqtt_user}
+  password: ${mqtt_pass}
+
+# Stockage interne des données
+globals:
+  - id: vm_states
+    type: int[12]
+    restore_value: no
+  - id: vm_count_received
+    type: int
+    initial_value: '0'
+
+sensor:
+  - platform: mqtt_subscribe
+    id: rx_level
+    topic: "proxmox/network/rx"
+  - platform: mqtt_subscribe
+    id: tx_level
+    topic: "proxmox/network/tx"
+  - platform: mqtt_subscribe
+    id: server_temp
+    topic: "proxmox/system/temp"
+
+text_sensor:
+  - platform: mqtt_subscribe
+    id: vms_json_raw
+    topic: "proxmox/system/vms"
+    on_value:
+      then:
+        - lambda: |-
+            auto root = json::parse_json(x);
+            if (root.is<JsonArray>()) {
+              JsonArray arr = root.as<JsonArray>();
+              id(vm_count_received) = arr.size(); 
+              for (int i = 0; i < 12; i++) {
+                if (i < id(vm_count_received)) {
+                  id(vm_states)[i] = arr[i] | 0;
+                } else {
+                  id(vm_states)[i] = -1; 
+                }
+              }
+            }
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: "Europe/Paris"
+    servers: [ "0.fr.pool.ntp.org", "1.fr.pool.ntp.org" ] # Forçage des serveurs
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_leds
+    num_leds: ${num_leds}
+    pin: ${led_pin}
+    rgb_order: GRB
+    chipset: WS2812
+    name: "Proxmox Monitor Strip"
+    effects:
+      - addressable_lambda:
+          name: "Proxmox Logic"
+          update_interval: 50ms
+          lambda: |-
+            auto time = id(sntp_time).now();
+            if (!time.is_valid()) return;
+
+            int sec_i = time.second;
+            int max_led = 11;
+            float ms_in_sec = (float)(millis() % 1000) / 1000.0f;
+            float current_pos_sec = (float)(sec_i % 20) + ms_in_sec;
+
+            // --- FADE ---
+            float brightness = 1.0f;
+            float trans = ${transition_time};
+            if (current_pos_sec < trans) brightness = current_pos_sec / trans;
+            else if (current_pos_sec > (20.0f - trans)) brightness = (20.0f - current_pos_sec) / trans;
+
+            Color final_colors[12];
+            for(int i=0; i<12; i++) final_colors[i] = Color(0,0,0);
+
+            // --- PHASE 1: VMs ---
+            if (sec_i < 20) {
+              for (int i = 0; i < 12; i++) {
+                if (i < id(vm_count_received)) 
+                  final_colors[i] = (id(vm_states)[i] == 1) ? Color(0, 255, 0) : Color(150, 0, 0);
+              }
+            } 
+            // --- PHASE 2: TRAFFIC (CENTRAL SPLIT) ---
+            else if (sec_i < 40) {
+              // RX : 6 LEDs à gauche (indices 0-5), au moins 1 allumée
+              int nb_rx = (int)((id(rx_level).state / 100.0f) * 6.0f);
+              if (nb_rx < 1) nb_rx = 1; 
+              
+              // TX : 6 LEDs à droite (indices 6-11), au moins 1 allumée
+              int nb_tx = (int)((id(tx_level).state / 100.0f) * 6.0f);
+              if (nb_tx < 1) nb_tx = 1;
+
+              // Remplissage partant du centre vers les bords
+              // Centre est entre index 5 et 6
+              for(int i=0; i<nb_rx; i++) final_colors[5-i] = Color(0, 255, 100); // Vert/Cyan pour RX
+              for(int i=0; i<nb_tx; i++) final_colors[6+i] = Color(0, 100, 255); // Bleu pour TX
+            } 
+            // --- PHASE 3: TEMP (CYAN TO RED) ---
+            else {
+              float t = id(server_temp).state;
+              int nb = (int)(((t - ${temp_min}) / (${temp_max} - ${temp_min})) * 12.0f);
+              if(nb < 1) nb = 1; if(nb > 12) nb = 12;
+              
+              for (int i = 0; i < nb; i++) {
+                float ratio = (float)i / 11.0f;
+                // Départ : Cyan (0, 255, 255) -> Fin : Rouge (255, 0, 0)
+                int r = (int)(255 * ratio);
+                int g = (int)(255 * (1.0f - ratio));
+                int b = (int)(255 * (1.0f - ratio));
+                final_colors[i] = Color(r, g, b);
+              }
+            }
+
+            // --- APPLICATION ---
+            for (int i = 0; i < 12; i++) {
+              it[max_led - i] = Color(
+                (int)(final_colors[i].red * brightness),
+                (int)(final_colors[i].green * brightness),
+                (int)(final_colors[i].blue * brightness)
+              );
+            }
