@@ -73,25 +73,25 @@ while true; do
     # 5. PUBLICATION MQTT SI CHANGEMENT OU FORCE_SEND
     # VMs
     if [ "$VM_JSON" != "$LAST_VM_JSON" ] || [ "$FORCE_SEND" = true ]; then
-        publish_mqtt "proxmox/system/vms" "$VM_JSON"
+        publish_mqtt "proxmox_monitor/system/vms" "$VM_JSON"
         LAST_VM_JSON="$VM_JSON"
     fi
 
     # Température (Seuil de 1 degré pour éviter le spam)
     if [ $(abs $(( TEMP - LAST_TEMP ))) -ge 1 ] || [ "$FORCE_SEND" = true ]; then
-        publish_mqtt "proxmox/system/temp" "$TEMP"
+        publish_mqtt "proxmox_monitor/system/temp" "$TEMP"
         LAST_TEMP=$TEMP
     fi
 
     # Réseau RX
     if [ "$RX_LEVEL" -ne "$LAST_RX" ] || [ "$FORCE_SEND" = true ]; then
-        publish_mqtt "proxmox/network/rx" "$RX_LEVEL"
+        publish_mqtt "proxmox_monitor/network/rx" "$RX_LEVEL"
         LAST_RX=$RX_LEVEL
     fi
 
     # Réseau TX
     if [ "$TX_LEVEL" -ne "$LAST_TX" ] || [ "$FORCE_SEND" = true ]; then
-        publish_mqtt "proxmox/network/tx" "$TX_LEVEL"
+        publish_mqtt "proxmox_monitor/network/tx" "$TX_LEVEL"
         LAST_TX=$TX_LEVEL
     fi
 
